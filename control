@@ -1,0 +1,8 @@
+Package: com.example.autotap
+Name: AutoTap
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Tu dong cham vao toa do da dat
+Maintainer: you
+Author: you
+Section: Tweaks
