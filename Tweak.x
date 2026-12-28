@@ -2,10 +2,9 @@
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 
-// ===== TỌA ĐỘ CHO SẴN (đơn vị point, không phải pixel) =====
-static const CGPoint kPresets[] = { {200, 400} };
 static const NSTimeInterval kInterval = 0.5;   // giây giữa hai lần chạm
 static const BOOL kLoop = YES;                 // NO = chạy một lượt rồi dừng
+static BOOL gSynthetic = NO;                   // đang gửi chạm giả lập
 
 // ===== API riêng của UIKit =====
 @interface UITouch (AT)
@@ -78,7 +77,9 @@ static void ATSend(UITouch *touch, CGPoint p, UITouchPhase phase) {
     [event _clearTouches];
     [event _setHIDEvent:hid];
     [event _addTouch:touch forDelayedDelivery:NO];
+    gSynthetic = YES;
     [UIApplication.sharedApplication sendEvent:event];
+    gSynthetic = NO;
     CFRelease(hid);
 }
 
@@ -86,6 +87,8 @@ static void ATTap(CGPoint screenPoint) {
     UIWindow *target = nil; UIView *view = nil; CGPoint p = CGPointZero;
     for (UIWindow *w in ATWindows()) {
         if (w == gOverlay || w.hidden || !w.userInteractionEnabled) continue;
+        NSString *cls = NSStringFromClass(w.class);
+        if ([cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"]) continue;
         CGPoint local = [w convertPoint:screenPoint fromWindow:nil];
         UIView *hit = [w hitTest:local withEvent:nil];
         if (hit && (!target || w.windowLevel >= target.windowLevel)) { target = w; view = hit; p = local; }
@@ -114,92 +117,144 @@ static void ATTap(CGPoint screenPoint) {
 }
 @end
 
-@interface ATController : UIViewController
-@property (nonatomic, strong) NSMutableArray<UILabel *> *markers;
-@property (nonatomic, strong) UIButton *startButton;
+@interface ATController : UIViewController <UITextViewDelegate>
+@property (nonatomic, strong) UITextView *listView;
+@property (nonatomic, strong) UILabel *coordLabel;
+@property (nonatomic, strong) NSArray<NSValue *> *points;
 @property (nonatomic, strong) NSTimer *timer;
+@property (nonatomic, weak) UIWindow *appWindow;
 @property (nonatomic) NSUInteger index;
 @end
+
+static ATController *gController;
 
 @implementation ATController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.markers = [NSMutableArray array];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(20, 60, 240, 240)];
+    panel.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.9];
+    panel.layer.cornerRadius = 12;
+    [self.view addSubview:panel];
 
-    UIStackView *bar = [[UIStackView alloc] initWithFrame:CGRectMake(20, 80, 220, 40)];
-    bar.distribution = UIStackViewDistributionFillEqually;
-    bar.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
-    bar.layer.cornerRadius = 10;
-    [bar addArrangedSubview:[self button:@"＋ Điểm" action:@selector(addTapped)]];
-    self.startButton = [self button:@"▶ Bắt đầu" action:@selector(toggle)];
-    [bar addArrangedSubview:self.startButton];
-    [bar addArrangedSubview:[self button:@"✕ Xóa" action:@selector(clear)]];
-    [bar addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
-    [self.view addSubview:bar];
+    UILabel *title = [self label:CGRectMake(0, 0, 240, 36) text:@"Solo/Rally Boss"];
+    title.font = [UIFont boldSystemFontOfSize:17];
+    title.userInteractionEnabled = YES;   // kéo tiêu đề để di chuyển bảng
+    [title addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+    [panel addSubview:title];
 
-    for (size_t i = 0; i < sizeof(kPresets) / sizeof(kPresets[0]); i++) [self addMarker:kPresets[i]];
+    self.listView = [[UITextView alloc] initWithFrame:CGRectMake(10, 40, 220, 110)];
+    self.listView.backgroundColor = UIColor.whiteColor;
+    self.listView.textColor = UIColor.blackColor;
+    self.listView.font = [UIFont systemFontOfSize:14];
+    self.listView.layer.cornerRadius = 6;
+    self.listView.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    self.listView.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.listView.delegate = self;
+    self.listView.text = [NSUserDefaults.standardUserDefaults stringForKey:@"ATList"] ?: @"200,400";
+    UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    tb.items = @[
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+        [[UIBarButtonItem alloc] initWithTitle:@"Xong" style:UIBarButtonItemStyleDone target:self action:@selector(closeKeyboard)]];
+    self.listView.inputAccessoryView = tb;
+    [panel addSubview:self.listView];
+
+    [panel addSubview:[self button:@"Bắt đầu" frame:CGRectMake(10, 158, 105, 36) color:UIColor.systemGreenColor action:@selector(start)]];
+    [panel addSubview:[self button:@"Dừng lại" frame:CGRectMake(125, 158, 105, 36) color:UIColor.systemRedColor action:@selector(stop)]];
+
+    self.coordLabel = [self label:CGRectMake(10, 202, 220, 28) text:@"Chạm: x = –, y = –"];
+    [panel addSubview:self.coordLabel];
 }
 
-- (UIButton *)button:(NSString *)title action:(SEL)action {
+- (UILabel *)label:(CGRect)frame text:(NSString *)text {
+    UILabel *l = [[UILabel alloc] initWithFrame:frame];
+    l.text = text;
+    l.textColor = UIColor.whiteColor;
+    l.textAlignment = NSTextAlignmentCenter;
+    return l;
+}
+
+- (UIButton *)button:(NSString *)title frame:(CGRect)frame color:(UIColor *)color action:(SEL)action {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = frame;
+    b.backgroundColor = color;
+    b.layer.cornerRadius = 8;
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 
-- (void)addMarker:(CGPoint)p {
-    UILabel *m = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 36, 36)];
-    m.center = p;
-    m.textAlignment = NSTextAlignmentCenter;
-    m.textColor = UIColor.whiteColor;
-    m.backgroundColor = [UIColor colorWithRed:1 green:0 blue:0 alpha:0.6];
-    m.layer.cornerRadius = 18;
-    m.clipsToBounds = YES;
-    m.userInteractionEnabled = YES;
-    [m addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
-    [self.markers addObject:m];
-    m.text = [NSString stringWithFormat:@"%lu", (unsigned long)self.markers.count];
-    [self.view addSubview:m];
-}
-
-- (void)addTapped { [self addMarker:self.view.center]; }
-
 - (void)drag:(UIPanGestureRecognizer *)g {
+    UIView *panel = g.view.superview;
     CGPoint d = [g translationInView:self.view];
-    g.view.center = CGPointMake(g.view.center.x + d.x, g.view.center.y + d.y);
+    panel.center = CGPointMake(panel.center.x + d.x, panel.center.y + d.y);
     [g setTranslation:CGPointZero inView:self.view];
 }
 
-- (void)toggle {
-    if (self.timer) { [self stop]; return; }
-    if (!self.markers.count) return;
+// Bàn phím chỉ gõ được khi cửa sổ nổi là key window
+- (void)textViewDidBeginEditing:(UITextView *)t {
+    for (UIWindow *w in ATWindows()) if (w.isKeyWindow && w != gOverlay) self.appWindow = w;
+    [gOverlay makeKeyWindow];
+}
+
+- (void)textViewDidEndEditing:(UITextView *)t {
+    [NSUserDefaults.standardUserDefaults setObject:t.text forKey:@"ATList"];
+    [self.appWindow makeKeyWindow];
+}
+
+- (void)closeKeyboard { [self.view endEditing:YES]; }
+
+- (void)showPoint:(CGPoint)p {
+    self.coordLabel.text = [NSString stringWithFormat:@"Chạm: x = %.0f, y = %.0f", p.x, p.y];
+}
+
+// Mỗi dòng một điểm "x,y"; dòng sai định dạng được bỏ qua
+- (NSArray<NSValue *> *)parseList {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *line in [self.listView.text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSScanner *sc = [NSScanner scannerWithString:line];
+        double x, y;
+        if ([sc scanDouble:&x] && [sc scanString:@"," intoString:NULL] && [sc scanDouble:&y])
+            [out addObject:[NSValue valueWithCGPoint:CGPointMake(x, y)]];
+    }
+    return out;
+}
+
+- (void)start {
+    [self closeKeyboard];
+    [self stop];
+    self.points = [self parseList];
+    if (!self.points.count) { self.coordLabel.text = @"Danh sách chưa hợp lệ"; return; }
     self.index = 0;
-    [self.startButton setTitle:@"■ Dừng" forState:UIControlStateNormal];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:kInterval target:self selector:@selector(tick) userInfo:nil repeats:YES];
 }
 
 - (void)tick {
-    if (self.index >= self.markers.count) {
+    if (self.index >= self.points.count) {
         if (!kLoop) { [self stop]; return; }
         self.index = 0;
     }
-    UILabel *m = self.markers[self.index++];
-    ATTap([self.view convertPoint:m.center toView:nil]);
+    ATTap(self.points[self.index++].CGPointValue);
 }
 
 - (void)stop {
     [self.timer invalidate];
     self.timer = nil;
-    [self.startButton setTitle:@"▶ Bắt đầu" forState:UIControlStateNormal];
-}
-
-- (void)clear {
-    [self stop];
-    [self.markers makeObjectsPerformSelector:@selector(removeFromSuperview)];
-    [self.markers removeAllObjects];
 }
 @end
+
+// ===== Đọc tọa độ mỗi khi người dùng chạm =====
+%hook UIApplication
+- (void)sendEvent:(UIEvent *)event {
+    if (!gSynthetic && event.type == UIEventTypeTouches) {
+        for (UITouch *t in event.allTouches) {
+            if (t.phase != UITouchPhaseBegan || !t.window) continue;
+            [gController showPoint:[t.window convertPoint:[t locationInView:nil] toWindow:nil]];
+        }
+    }
+    %orig;
+}
+%end
 
 static void ATShow(void) {
     if (gOverlay) return;
@@ -207,7 +262,7 @@ static void ATShow(void) {
         if (![s isKindOfClass:UIWindowScene.class]) continue;
         gOverlay = [[ATOverlay alloc] initWithWindowScene:(UIWindowScene *)s];
         gOverlay.windowLevel = UIWindowLevelAlert + 100;
-        gOverlay.rootViewController = [ATController new];
+        gOverlay.rootViewController = (gController = [ATController new]);
         gOverlay.hidden = NO;
         break;
     }
