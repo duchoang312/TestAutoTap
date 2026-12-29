@@ -188,7 +188,7 @@ static ATController *gController;
 
     self.coordLabel = [self label:CGRectMake(10, 202, 220, 28) text:@"Chạm: x = –, y = –"];
     [panel addSubview:self.coordLabel];
-    self.statusLabel = [self label:CGRectMake(10, 232, 220, 28) text:@"Đã dừng"];
+    self.statusLabel = [self label:CGRectMake(10, 232, 220, 28) text:@"Sẵn sàng (v4)"];
     self.statusLabel.font = [UIFont systemFontOfSize:13];
     [panel addSubview:self.statusLabel];
 }
@@ -238,7 +238,8 @@ static ATController *gController;
 
 // Mỗi dòng: Tên boss, số a, số b (cách nhau bằng khoảng trắng hoặc tab)
 - (NSArray *)parseList {
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\s*(.+?)\\s+(\\d+)\\s+(\\d+)\\s*$"
+    // Lấy 2 số cuối mỗi dòng làm a, b; phần đứng trước là tên
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^(.*?)([0-9]+)[^0-9\\r\\n]+([0-9]+)[^0-9\\r\\n]*$"
         options:NSRegularExpressionAnchorsMatchLines error:nil];
     NSString *text = self.listView.text;
     NSMutableArray *out = [NSMutableArray array];
@@ -253,7 +254,7 @@ static ATController *gController;
     [self closeKeyboard];
     [self stop];
     self.bosses = [self parseList];
-    if (!self.bosses.count) { self.statusLabel.text = @"Danh sách chưa hợp lệ"; return; }
+    if (!self.bosses.count) { self.statusLabel.text = [NSString stringWithFormat:@"v4 không đọc được: %@", [self.listView.text componentsSeparatedByString:@"\n"].firstObject]; return; }
     self.round = 0;
     self.step = 0;
     UIApplication.sharedApplication.idleTimerDisabled = YES;   // không cho tắt màn hình
