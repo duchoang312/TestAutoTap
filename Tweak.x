@@ -174,8 +174,7 @@ static ATController *gController;
     self.listView.autocorrectionType = UITextAutocorrectionTypeNo;
     self.listView.delegate = self;
     self.listView.text = [NSUserDefaults.standardUserDefaults stringForKey:@"ATBossList"] ?:
-        @"Yêu tinh Vàng 757 352\nYêu tinh Vàng 743 581\nYêu tinh Vàng 843 486\nYêu tinh Vàng 766 256\n"
-        @"Yêu tinh Vàng 703 229\nYêu tinh Vàng 856 313\nYêu tinh Vàng 911 319\nYêu tinh Vàng 931 347";
+        @"Yêu tinh Vàng 757 352\nYêu tinh Vàng 743 581\nYêu tinh Vàng 843 486\nYêu tinh Vàng 766 256";
     UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
     tb.items = @[
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
@@ -188,7 +187,7 @@ static ATController *gController;
 
     self.coordLabel = [self label:CGRectMake(10, 202, 220, 28) text:@"Chạm: x = –, y = –"];
     [panel addSubview:self.coordLabel];
-    self.statusLabel = [self label:CGRectMake(10, 232, 220, 28) text:@"Sẵn sàng (v4)"];
+    self.statusLabel = [self label:CGRectMake(10, 232, 220, 28) text:@"Sẵn sàng"];
     self.statusLabel.font = [UIFont systemFontOfSize:13];
     [panel addSubview:self.statusLabel];
 }
@@ -293,7 +292,7 @@ static ATController *gController;
     }
     BOOL longRest = (self.round % 6 == 0);
     self.statusLabel.text = longRest ? @"Nghỉ 1 phút" : @"Nghỉ 5 giây";
-    [self schedule:1 + (longRest ? 60 : 5)];
+    [self schedule:2 + (longRest ? 60 : 5)];
 }
 
 - (void)stop {
