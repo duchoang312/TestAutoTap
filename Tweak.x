@@ -2,8 +2,6 @@
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 
-static const NSTimeInterval kInterval = 0.5;   // giây giữa hai lần chạm
-static const BOOL kLoop = YES;                 // NO = chạy một lượt rồi dừng
 static BOOL gSynthetic = NO;                   // đang gửi chạm giả lập
 
 // ===== API riêng của UIKit =====
@@ -107,6 +105,29 @@ static void ATTap(CGPoint screenPoint) {
     });
 }
 
+// ===== Nhập chữ vào ô đang được chọn =====
+static __weak id gResponder;
+@interface UIResponder (ATFind)
+- (void)at_findResponder:(id)sender;
+@end
+@implementation UIResponder (ATFind)
+- (void)at_findResponder:(id)sender { gResponder = self; }
+@end
+
+static BOOL ATType(NSString *text) {
+    gResponder = nil;
+    [UIApplication.sharedApplication sendAction:@selector(at_findResponder:) to:nil from:nil forEvent:nil];
+    id r = gResponder;
+    if (![r respondsToSelector:@selector(insertText:)]) return NO;
+    // Chọn hết nội dung cũ để số mới ghi đè lên
+    if ([r conformsToProtocol:@protocol(UITextInput)]) {
+        id<UITextInput> input = r;
+        [input setSelectedTextRange:[input textRangeFromPosition:input.beginningOfDocument toPosition:input.endOfDocument]];
+    }
+    [(id<UIKeyInput>)r insertText:text];
+    return YES;
+}
+
 // ===== Giao diện nổi =====
 @interface ATOverlay : UIWindow
 @end
@@ -120,10 +141,12 @@ static void ATTap(CGPoint screenPoint) {
 @interface ATController : UIViewController <UITextViewDelegate>
 @property (nonatomic, strong) UITextView *listView;
 @property (nonatomic, strong) UILabel *coordLabel;
-@property (nonatomic, strong) NSArray<NSValue *> *points;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) NSArray<NSArray<NSString *> *> *bosses;   // tên, a, b
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, weak) UIWindow *appWindow;
-@property (nonatomic) NSUInteger index;
+@property (nonatomic) NSUInteger round;
+@property (nonatomic) NSUInteger step;
 @end
 
 static ATController *gController;
@@ -131,7 +154,7 @@ static ATController *gController;
 @implementation ATController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(20, 60, 240, 240)];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(20, 60, 240, 270)];
     panel.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.9];
     panel.layer.cornerRadius = 12;
     [self.view addSubview:panel];
@@ -147,10 +170,12 @@ static ATController *gController;
     self.listView.textColor = UIColor.blackColor;
     self.listView.font = [UIFont systemFontOfSize:14];
     self.listView.layer.cornerRadius = 6;
-    self.listView.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    self.listView.keyboardType = UIKeyboardTypeDefault;
     self.listView.autocorrectionType = UITextAutocorrectionTypeNo;
     self.listView.delegate = self;
-    self.listView.text = [NSUserDefaults.standardUserDefaults stringForKey:@"ATList"] ?: @"200,400";
+    self.listView.text = [NSUserDefaults.standardUserDefaults stringForKey:@"ATBossList"] ?:
+        @"Yêu tinh Vàng 757 352\nYêu tinh Vàng 743 581\nYêu tinh Vàng 843 486\nYêu tinh Vàng 766 256\n"
+        @"Yêu tinh Vàng 703 229\nYêu tinh Vàng 856 313\nYêu tinh Vàng 911 319\nYêu tinh Vàng 931 347";
     UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
     tb.items = @[
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
@@ -163,6 +188,9 @@ static ATController *gController;
 
     self.coordLabel = [self label:CGRectMake(10, 202, 220, 28) text:@"Chạm: x = –, y = –"];
     [panel addSubview:self.coordLabel];
+    self.statusLabel = [self label:CGRectMake(10, 232, 220, 28) text:@"Đã dừng"];
+    self.statusLabel.font = [UIFont systemFontOfSize:13];
+    [panel addSubview:self.statusLabel];
 }
 
 - (UILabel *)label:(CGRect)frame text:(NSString *)text {
@@ -198,7 +226,7 @@ static ATController *gController;
 }
 
 - (void)textViewDidEndEditing:(UITextView *)t {
-    [NSUserDefaults.standardUserDefaults setObject:t.text forKey:@"ATList"];
+    [NSUserDefaults.standardUserDefaults setObject:t.text forKey:@"ATBossList"];
     [self.appWindow makeKeyWindow];
 }
 
@@ -208,38 +236,70 @@ static ATController *gController;
     self.coordLabel.text = [NSString stringWithFormat:@"Chạm: x = %.0f, y = %.0f", p.x, p.y];
 }
 
-// Mỗi dòng một điểm "x,y"; dòng sai định dạng được bỏ qua
-- (NSArray<NSValue *> *)parseList {
+// Mỗi dòng: Tên boss, số a, số b (cách nhau bằng khoảng trắng hoặc tab)
+- (NSArray *)parseList {
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\s*(.+?)\\s+(\\d+)\\s+(\\d+)\\s*$"
+        options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSString *text = self.listView.text;
     NSMutableArray *out = [NSMutableArray array];
-    for (NSString *line in [self.listView.text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-        NSScanner *sc = [NSScanner scannerWithString:line];
-        double x, y;
-        if ([sc scanDouble:&x] && [sc scanString:@"," intoString:NULL] && [sc scanDouble:&y])
-            [out addObject:[NSValue valueWithCGPoint:CGPointMake(x, y)]];
-    }
+    for (NSTextCheckingResult *m in [re matchesInString:text options:0 range:NSMakeRange(0, text.length)])
+        [out addObject:@[[text substringWithRange:[m rangeAtIndex:1]],
+                         [text substringWithRange:[m rangeAtIndex:2]],
+                         [text substringWithRange:[m rangeAtIndex:3]]]];
     return out;
 }
 
 - (void)start {
     [self closeKeyboard];
     [self stop];
-    self.points = [self parseList];
-    if (!self.points.count) { self.coordLabel.text = @"Danh sách chưa hợp lệ"; return; }
-    self.index = 0;
-    self.timer = [NSTimer scheduledTimerWithTimeInterval:kInterval target:self selector:@selector(tick) userInfo:nil repeats:YES];
+    self.bosses = [self parseList];
+    if (!self.bosses.count) { self.statusLabel.text = @"Danh sách chưa hợp lệ"; return; }
+    self.round = 0;
+    self.step = 0;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;   // không cho tắt màn hình
+    [self schedule:0.3];
 }
 
-- (void)tick {
-    if (self.index >= self.points.count) {
-        if (!kLoop) { [self stop]; return; }
-        self.index = 0;
+- (void)schedule:(NSTimeInterval)delay {
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:delay target:self selector:@selector(runStep) userInfo:nil repeats:NO];
+}
+
+- (void)runStep {
+    // Kịch bản: tọa độ = chạm; @"a"/@"b" = nhập số
+    NSArray *script = @[
+        @[@231, @824], @[@146, @520], @[@298, @581], @"a",
+        @[@333, @514], @[@298, @581], @"b",
+        @[@225, @387], @[@230, @573], @[@206, @475], @[@97, @406], @[@210, @627], @[@335, @863]];
+    NSArray *boss = self.bosses[self.round];
+    self.statusLabel.text = [NSString stringWithFormat:@"Vòng %lu/%lu, bước %lu: %@", (unsigned long)self.round + 1,
+        (unsigned long)self.bosses.count, (unsigned long)self.step + 1, boss[0]];
+
+    id action = script[self.step];
+    if ([action isKindOfClass:NSArray.class]) {
+        ATTap(CGPointMake([action[0] doubleValue], [action[1] doubleValue]));
+    } else if (!ATType([action isEqual:@"a"] ? boss[1] : boss[2])) {
+        [self stop];
+        self.statusLabel.text = @"Lỗi: không thấy ô nhập số";
+        return;
     }
-    ATTap(self.points[self.index++].CGPointValue);
+
+    if (++self.step < script.count) { [self schedule:1]; return; }
+    self.step = 0;
+    if (++self.round >= self.bosses.count) {
+        [self stop];
+        self.statusLabel.text = @"Xong danh sách";
+        return;
+    }
+    BOOL longRest = (self.round % 6 == 0);
+    self.statusLabel.text = longRest ? @"Nghỉ 1 phút" : @"Nghỉ 5 giây";
+    [self schedule:1 + (longRest ? 60 : 5)];
 }
 
 - (void)stop {
     [self.timer invalidate];
     self.timer = nil;
+    UIApplication.sharedApplication.idleTimerDisabled = NO;
+    self.statusLabel.text = @"Đã dừng";
 }
 @end
 
